@@ -4,6 +4,14 @@ Each stream needs its **own TCP connection** with its own login. The control
 session :class:`~xmeye.client.XmeyeClient` will not do, because once a stream
 starts the connection carries binary data. The device is limited by
 ``TCPMaxConn``, typically ten.
+
+A session opened with the RSA login is the exception: its media comes on a
+second, data connection that carries the session id of the first, the way the
+official SDK does it. The claim and the video travel there; start, stop and
+KeepAlive stay on the logged-in connection. A recorder that only takes the RSA
+login was reported to crash when video ran on the logged-in connection itself
+(issue #3), and the NBD8008R-U serves both layouts. Plain sessions keep the
+single connection, which costs one slot of ``TCPMaxConn`` instead of two.
 """
 
 from __future__ import annotations
@@ -14,11 +22,15 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any, Self
 
+from .auth import login as authenticate
 from .const import DEFAULT_PORT, OK_CODES, Msg, StreamType
 from .exceptions import CommandFailed, LoginFailed, XmeyeError
 from .frames import FrameDemuxer, MediaFrame, StreamInfo
 from .models import RecordFile, format_time
-from .protocol import ANY_MESSAGE, DvripConnection, login_payload
+from .protocol import ANY_MESSAGE, DvripConnection
+
+#: KeepAlive margin under the recorder's ``AliveInterval``, as the client keeps.
+_KEEPALIVE_MARGIN = 5.0
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +51,10 @@ class _MediaSession:
         self._username = username
         self._password = password
         self._conn = DvripConnection(host=host, port=port, timeout=timeout)
+        #: The data connection of an RSA session; ``None`` on a plain one.
+        self._data: DvripConnection | None = None
+        self._keepalive_task: asyncio.Task | None = None
+        self._alive_interval = 20.0
         self.demuxer = FrameDemuxer()
         self._started = False
 
@@ -52,28 +68,82 @@ class _MediaSession:
         return f"0x{self._conn.session:08X}"
 
     @property
+    def _media(self) -> DvripConnection:
+        """The connection the claim and the media travel on."""
+        return self._data or self._conn
+
+    @property
     def dropped_packets(self) -> int:
-        return self._conn.dropped_media
+        return self._media.dropped_media
 
     async def _login(self) -> dict[str, Any]:
         await self._conn.connect()
-        reply = await self._conn.request_json(
-            Msg.LOGIN, login_payload(self._username, self._password)
-        )
+        try:
+            reply = await authenticate(self._conn, self._username, self._password)
+        except BaseException:
+            await self._conn.close()
+            raise
         if reply.get("Ret") not in OK_CODES:
             await self._conn.close()
             raise LoginFailed(str(CommandFailed(reply.get("Ret", 0), "Login", reply)))
+        interval = float(reply.get("AliveInterval", 20) or 20)
+        self._alive_interval = max(interval - _KEEPALIVE_MARGIN, 5.0)
         return reply
 
+    async def _open_media(self) -> DvripConnection:
+        """The connection to claim on: a data connection for an RSA session."""
+        if self._conn.cipher is None:
+            return self._conn
+        if self._data is None or not self._data.connected:
+            data = DvripConnection(
+                host=self._conn.host, port=self._conn.port, timeout=self._conn.timeout
+            )
+            await data.connect()
+            data.session = self._conn.session
+            data.cipher = self._conn.cipher
+            self._data = data
+        if self._keepalive_task is None:
+            # Nothing else crosses the logged-in connection while video plays on
+            # the other one, and an idle session is dropped.
+            self._keepalive_task = asyncio.create_task(
+                self._keepalive_loop(), name=f"xmeye-media-keepalive-{self.host}"
+            )
+        return self._data
+
+    async def _keepalive_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._alive_interval)
+            try:
+                await self._conn.request_json(
+                    Msg.KEEPALIVE, {"Name": "KeepAlive", "SessionID": self.session_id}
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # noqa: BLE001 - KeepAlive must not kill the stream
+                _LOGGER.debug("Media KeepAlive to %s failed: %s", self.host, err)
+                return
+
     async def close(self) -> None:
-        # The socket is closed whatever happens on the way there. A session that
-        # fails to close keeps its slot — the recorder gives out about ten — and
-        # keeps receiving video nobody reads.
+        # The sockets are closed whatever happens on the way there. A session
+        # that fails to close keeps its slot — the recorder gives out about ten —
+        # and keeps receiving video nobody reads.
+        task, self._keepalive_task = self._keepalive_task, None
+        data, self._data = self._data, None
         try:
-            self._conn.disable_media()
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            (data or self._conn).disable_media()
         finally:
-            await self._conn.close()
-            self._started = False
+            try:
+                if data is not None:
+                    await data.close()
+            finally:
+                await self._conn.close()
+                self._started = False
 
     async def __aenter__(self) -> Self:
         await self.start()
@@ -130,15 +200,20 @@ class LiveStream(_MediaSession):
     async def start(self) -> None:
         """Log in, claim the channel and start the stream."""
         await self._login()
-        reply = await self._conn.request_json(
-            Msg.MONITOR_CLAIM, self._payload("Claim"), expect=ANY_MESSAGE
-        )
+        try:
+            media = await self._open_media()
+            reply = await media.request_json(
+                Msg.MONITOR_CLAIM, self._payload("Claim"), expect=ANY_MESSAGE
+            )
+        except BaseException:
+            await self.close()
+            raise
         if reply.get("Ret") not in OK_CODES:
-            await self._conn.close()
+            await self.close()
             raise CommandFailed(reply.get("Ret", 0), "OPMonitor.Claim", reply)
 
         # The queue must exist BEFORE Start, or the first frames go nowhere.
-        self._conn.enable_media()
+        media.enable_media()
         await self._conn.send(Msg.MONITOR_START, self._payload("Start"))
         self._started = True
         _LOGGER.debug("Stream for channel %s (%s) started", self.channel, self.stream)
@@ -174,7 +249,7 @@ class LiveStream(_MediaSession):
         deadline = asyncio.get_running_loop().time() + duration if duration else None
         count = 0
         waiting = start_at_keyframe
-        async for packet in self._conn.media_packets():
+        async for packet in self._media.media_packets():
             for frame in self.demuxer.feed(packet.payload):
                 if waiting:
                     if not frame.keyframe:
@@ -313,7 +388,8 @@ class ArchiveStream(_MediaSession):
         else:
             start_time, end_time, expected = self._resolve(record, begin, end)
 
-        claim = await self._conn.request_json(
+        media = await self._open_media()
+        claim = await media.request_json(
             Msg.PLAY_CLAIM,
             self._payload("Claim", name, start_time, end_time, by_time=by_time),
             expect=ANY_MESSAGE,
@@ -321,7 +397,7 @@ class ArchiveStream(_MediaSession):
         if claim.get("Ret") not in OK_CODES:
             raise CommandFailed(claim.get("Ret", 0), "OPPlayBack.Claim", claim)
 
-        self._conn.enable_media()
+        media.enable_media()
         await self._conn.send(
             Msg.PLAY,
             self._payload("DownloadStart", name, start_time, end_time, by_time=by_time),
@@ -332,7 +408,7 @@ class ArchiveStream(_MediaSession):
         waiting = start_at_keyframe
         try:
             while True:
-                packet = await self._conn.next_media(timeout)
+                packet = await media.next_media(timeout)
                 if packet is None:
                     # either the stream ended or the firmware went quiet; for a
                     # download both are a normal finish
@@ -384,7 +460,7 @@ class ArchiveStream(_MediaSession):
             await self._conn.send(Msg.PLAY, self._payload("DownloadStop", name, begin, end))
         except XmeyeError:
             pass
-        self._conn.disable_media()
+        self._media.disable_media()
 
 
 class TalkStream(_MediaSession):

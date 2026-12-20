@@ -30,6 +30,8 @@ async def async_get_config_entry_diagnostics(
         "coordinator": {
             "last_update_success": coordinator.last_update_success,
             "reconnects": coordinator.client.reconnects,
+            # "rsa" for recorders that refuse the plain login (Ret 124)
+            "login": "rsa" if coordinator.client.encrypted else "plain",
             "update_interval": str(coordinator.update_interval),
             "enabled_channels": coordinator.enabled_channels,
         },

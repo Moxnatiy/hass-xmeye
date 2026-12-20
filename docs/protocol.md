@@ -43,7 +43,7 @@ Twenty bytes of header, little-endian throughout.
 ```
 offset  size  field
 0       1     0xFF (magic)
-1       1     version (0)
+1       1     0; 1 on the messages of an encrypted session (§13)
 2       2     reserved
 4       4     SessionID
 8       4     sequence number
@@ -80,9 +80,10 @@ A successful reply looks like:
 ```
 
 `AliveInterval: 21` means KeepAlive (msgid 1006) must be sent about every 20
-seconds or the session drops. `DataUseAES: false` means **no AES or RSA key
-exchange is involved** — implementations that build one are solving a problem
-this firmware does not have.
+seconds or the session drops. Newer firmware refuses this login with `Ret 124`
+("encryption algorithm error") and wants the RSA login of §13 instead; the
+library tries this one first and falls back. `DataUseAES` is no guide either
+way: the RSA login answers `false` too and then insists on AES.
 
 The hash is password-equivalent: anything holding it can log in. Treat it as a
 secret, and redact it from diagnostics.
@@ -575,12 +576,58 @@ one channel (D01) is connected, so CONNECT_ALL returned just that one 704x576
 stream, indistinguishable from a normal claim. Worth revisiting on a recorder
 with several cameras online.
 
-## 13. Optional payload encryption
+## 13. The RSA login and payload encryption
 
-The device speaks DVRIP in the clear — the login reply says `DataUseAES: false`,
-and this whole client relies on it. The vendor app can *opt into* encrypting a
-connection's payloads through the login handshake; the device does not require
-it. Reverse-engineered from the app's SDK, for reference:
+Some recorders refuse the plain login with `Ret 124` (issue #3). They want the
+credentials RSA-encrypted, and then the whole session in AES. The NBD8008R-U
+accepts both logins, which is how every step below was checked against real
+firmware (V4.03.R11.061B0197, 2026-12-20) rather than against a reading of the
+SDK alone. The library implements this path in `xmeye/auth.py` and
+`xmeye/crypto.py`.
+
+**1. Key request.** An `OPMonitor` claim with header session `0x1869F`, header
+byte 1 set to 1 and `0x63` in the "total packets" byte, payload
+`{"Name":"OPMonitor","OPMonitor":{"Action":"Claim","Parameter":{"Channel":0,
+"CombinMode":"CONNECT_ALL","StreamType":"Main","TransMode":"TCP"}},
+"SessionID":"0x000001869f"}`. The variant the SDK's
+`NewGetLoginEncryTypePTL` formats (`SessionID "0x1"` plus
+`DHParameter.RandomStrA`, header byte 0) is answered with `Ret 103`.
+The answer (msgid 1414) is `base64(AES-128-CBC)` under the constant key
+`dashoiahfarqdasr` (compiled into FunSDK), zero IV, **zero-padded** after the
+JSON terminator — not PKCS#7:
+
+```json
+{"Bits": 1024, "EncryptAlgo": "RSA_V1.5", "PublicKey": "<N hex>,010001",
+ "LoginEncryptionType": {"MD5": true, "NONE": true, "RSA": true},
+ "DataEncryptionType": {"AES": true, "AESV2": true, "VEKEY1": true},
+ "NotEncryptMsgID": [1000, 1001, 1412, 1413, 1414, 1422, 1424, ...], "Ret": 100}
+```
+
+**2. Login** under header session 0. `UserName`, `PassWord` (the Sofia hash)
+and `CommunicateKey` (16 random characters from the hash alphabet) are each
+`RSA_public_encrypt` with PKCS#1 v1.5 padding, upper-case hex;
+`EncryptType` stays `"MD5"`, `LoginType` `"DVRIP-Web"`. The answer comes in the
+clear and looks like the plain one, `DataUseAES: false` included.
+
+**3. The session.** Despite that `false`, every JSON message whose id is not in
+`NotEncryptMsgID` must be `base64(AES-128-CBC(json))` under the communicate
+key, zero IV, closed by a NUL. A plain `SystemInfo` is answered with `Ret 102`.
+The recorder accepts PKCS#7 from the client, pads its own messages with zeros,
+encrypts even its error answers, and sets header byte 1 to 1 on everything it
+sends; what the client puts in that byte does not matter. KeepAlive and Logout
+are encrypted like any other command. Media (1412, 1422, 1426) is never
+encrypted, and neither are the claims.
+
+**4. Media.** Video for an RSA session runs on a second TCP connection that
+carries the session id of the first: the claim goes there and the frames come
+back there, while `OPMonitor Start`/`Stop`, `OPPlayBack DownloadStart`/`Stop`
+and KeepAlive go over the logged-in connection. A user with an RSA-only
+recorder reported that video on the logged-in connection itself crashed the
+recorder. The NBD8008R-U serves both layouts (60 s of live sub stream at
+10 fps without a dropped packet; archive search and download). Plain sessions
+keep the single connection.
+
+What the SDK has besides, for reference:
 
 - Payloads become `base64(AES-128-CBC(payload))` with a zero IV and PKCS
   padding (`XAES::Encrypt128_Base64` in the SDK). CBC with a fixed zero IV still
@@ -596,10 +643,9 @@ it. Reverse-engineered from the app's SDK, for reference:
   that CommunicateKey as its AES key — so it is per-session random, readable
   only from a decrypted login, not derivable from the password.
 
-None of this is needed to talk to the recorder, and the library does not
-implement it. It is documented only because the app's adjustable server-side
-playback speed travels over that encrypted channel — the one piece of archive
-control not reachable in plaintext. The plaintext fast-scan (`Value=2`) covers
+The DH variant (`MD5_DH`, `TOKEN_DH`) is not implemented: no recorder that
+needs it has been seen yet. The app's adjustable server-side playback speed
+travels over the encrypted channel; the plaintext fast-scan (`Value=2`) covers
 the common case.
 
 ## 10. Prior art

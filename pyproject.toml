@@ -27,7 +27,10 @@ Issues = "https://github.com/Moxnatiy/hass-xmeye/issues"
 Funding = "https://ko-fi.com/shnal"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
+# Only recorders that refuse the plain login (Ret 124) need it; Home Assistant
+# ships it, so the integration's manifest does not list it.
+rsa = ["cryptography>=42"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "cryptography>=42"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -4,7 +4,7 @@ Packet layout (little-endian, 20-byte header)::
 
     offset  size  field
     0       1     0xFF
-    1       1     version (0)
+    1       1     0, or 1 on a message of an encrypted session
     2       2     reserved
     4       4     SessionID
     8       4     sequence number
@@ -37,6 +37,7 @@ from .const import (
     UNSOLICITED,
     Msg,
 )
+from .crypto import SessionCipher, is_plain_json
 from .exceptions import ConnectionFailed, DeviceSilent, NotConnected, ProtocolError
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,15 +107,34 @@ class Packet:
             ) from err
 
 
-def build_packet(session: int, sequence: int, msgid: int, payload: bytes) -> bytes:
-    """Build a complete packet for sending."""
-    return _HEADER.pack(MAGIC, 0, session, sequence, 0, 0, msgid, len(payload)) + payload
+def build_packet(
+    session: int,
+    sequence: int,
+    msgid: int,
+    payload: bytes,
+    *,
+    flag: int = 0,
+    total: int = 0,
+) -> bytes:
+    """Build a complete packet for sending.
+
+    ``flag`` is the second header byte, 1 on the messages of an encrypted
+    session. ``total`` is the "packets in this reply" byte, which only the
+    pre-login key request sets.
+    """
+    return (
+        _HEADER.pack(MAGIC, flag, session, sequence, total, 0, msgid, len(payload)) + payload
+    )
+
+
+def encode_json_body(data: Any) -> bytes:
+    """Serialise a JSON payload without its terminator."""
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def encode_json_payload(data: Any) -> bytes:
     """Serialise a JSON payload the way the device expects it."""
-    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    return text.encode("utf-8") + PAYLOAD_TERMINATOR
+    return encode_json_body(data) + PAYLOAD_TERMINATOR
 
 
 @dataclass
@@ -166,6 +186,14 @@ class DvripConnection:
     #: Whether media was ever collected on this connection, which is what tells
     #: "the stream has ended" from "you never started one".
     _media_seen: bool = field(default=False, repr=False)
+    #: AES of a session opened by the RSA login; ``None`` for the plain login.
+    #: Set by :func:`xmeye.auth.login`, dropped with the connection.
+    cipher: SessionCipher | None = field(default=None, repr=False)
+
+    @property
+    def encrypted(self) -> bool:
+        """Whether this session talks AES (it logged in with RSA)."""
+        return self.cipher is not None
 
     @property
     def connected(self) -> bool:
@@ -216,6 +244,8 @@ class DvripConnection:
             except (OSError, asyncio.CancelledError):
                 pass
         self._reader = self._writer = None
+        # the key belongs to the session, and the session to this socket
+        self.cipher = None
         self._fail_pending(NotConnected("Connection closed"))
         self._end_media()
 
@@ -249,6 +279,12 @@ class DvripConnection:
                 packet = await self._read_packet()
                 if packet.session:
                     self.session = packet.session
+                if (
+                    self.cipher is not None
+                    and packet.msgid not in MEDIA_MESSAGES
+                    and not is_plain_json(packet.payload)
+                ):
+                    self._decrypt(packet, self.cipher)
                 self._dispatch(packet)
         except asyncio.CancelledError:
             raise
@@ -260,6 +296,26 @@ class DvripConnection:
         except ProtocolError as err:
             _LOGGER.warning("Protocol error from %s: %s", self.host, err)
             self._fail_pending(err)
+
+    def _decrypt(self, packet: Packet, cipher: SessionCipher) -> None:
+        """Replace an encrypted payload with its plain text, in place.
+
+        The firmware encrypts even its error replies, so this runs on every
+        JSON message that does not arrive in the clear. A message that will not
+        decrypt is passed on as it came: the request waiting for it then fails
+        on bad JSON, alone, and the connection lives on. Raising here would end
+        the reader and leave every later request to time out.
+        """
+        try:
+            packet.payload = cipher.open(packet.payload)
+        except ProtocolError as err:
+            _LOGGER.debug(
+                "Could not decrypt message %d from %s (%d bytes): %s",
+                packet.msgid,
+                self.host,
+                len(packet.payload),
+                err,
+            )
 
     def _dispatch(self, packet: Packet) -> None:
         pending = self._pending
@@ -337,14 +393,28 @@ class DvripConnection:
     # Requests
     # ------------------------------------------------------------------
 
-    async def send(self, msgid: int, payload: Any = b"") -> int:
-        """Send a packet without waiting for a reply. Returns the sequence number used."""
+    async def send(self, msgid: int, payload: Any = b"", *, total: int = 0) -> int:
+        """Send a packet without waiting for a reply. Returns the sequence number used.
+
+        A JSON payload is encrypted when the session is, unless the recorder
+        listed the message as one it keeps in the clear. Raw bytes (talk audio)
+        never are.
+        """
         if not self.connected:
             raise NotConnected("Not connected")
         assert self._writer is not None
-        raw = payload if isinstance(payload, (bytes, bytearray)) else encode_json_payload(payload)
+        cipher = self.cipher
+        flag = 0 if cipher is None else 1
+        if isinstance(payload, (bytes, bytearray)):
+            raw = bytes(payload)
+        elif cipher is not None and cipher.encrypts(msgid):
+            raw = cipher.seal(encode_json_body(payload))
+        else:
+            raw = encode_json_payload(payload)
         sequence = self._sequence
-        self._writer.write(build_packet(self.session, sequence, msgid, bytes(raw)))
+        self._writer.write(
+            build_packet(self.session, sequence, msgid, raw, flag=flag, total=total)
+        )
         self._sequence += 1
         await self._writer.drain()
         return sequence
@@ -356,6 +426,7 @@ class DvripConnection:
         *,
         expect: int | None = None,
         timeout: float | None = None,
+        total: int = 0,
     ) -> Packet:
         """Send a request and wait for its reply.
 
@@ -375,7 +446,7 @@ class DvripConnection:
                 sequence=self._sequence, expected=expected or None, future=future
             )
             try:
-                await self.send(msgid, payload)
+                await self.send(msgid, payload, total=total)
                 return await asyncio.wait_for(future, timeout or self.timeout)
             except TimeoutError as err:
                 # The protocol has no correlation id, so after a timeout there is
@@ -509,6 +580,7 @@ __all__ = [
     "Msg",
     "Packet",
     "build_packet",
+    "encode_json_body",
     "encode_json_payload",
     "login_payload",
     "sofia_hash",

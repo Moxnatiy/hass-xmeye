@@ -10,6 +10,7 @@
     asyncio.run(main())
 """
 
+from .auth import LoginCheck, check_logins
 from .client import XmeyeClient, needs_restart
 from .const import DEFAULT_PORT, Msg, PtzCommand, Ret, StreamType
 from .exceptions import (
@@ -72,7 +73,9 @@ __all__ = [
     "DvripConnection",
     "Group",
     "LogEntry",
+    "LoginCheck",
     "LoginFailed",
+    "check_logins",
     "Msg",
     "NetworkInfo",
     "NotConnected",

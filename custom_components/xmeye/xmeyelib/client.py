@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Self
 from urllib.parse import quote
 
+from .auth import login as authenticate
 from .const import (
     CONFIG_ROOTS,
     DEFAULT_PORT,
@@ -41,7 +42,7 @@ from .models import (
     format_time,
     parse_time,
 )
-from .protocol import DvripConnection, Packet, login_payload
+from .protocol import DvripConnection, Packet
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,11 +76,15 @@ class XmeyeClient:
         timeout: float = 10.0,
         keepalive: bool = True,
         on_alarm: Callable[[dict[str, Any]], None] | None = None,
+        login_method: str | None = None,
     ) -> None:
+        """``login_method`` is ``"plain"`` or ``"rsa"``; ``None`` follows
+        :func:`xmeye.auth.prefer`, and falls back from plain to RSA on its own."""
         self.host = host
         self.port = port
         self.username = username
         self._password = password
+        self._login_method = login_method
         self._keepalive_enabled = keepalive
         self._on_alarm = on_alarm
 
@@ -99,6 +104,11 @@ class XmeyeClient:
     @property
     def connected(self) -> bool:
         return self._conn.connected
+
+    @property
+    def encrypted(self) -> bool:
+        """Whether the session logged in with RSA and talks AES."""
+        return self._conn.encrypted
 
     @property
     def session_id(self) -> str:
@@ -124,8 +134,15 @@ class XmeyeClient:
     async def _authenticate(self) -> dict[str, Any]:
         """Open the connection and log in without touching background tasks."""
         await self._conn.connect()
-        payload = login_payload(self.username, self._password)
-        reply = await self._conn.request_json(Msg.LOGIN, payload)
+        try:
+            reply = await authenticate(
+                self._conn, self.username, self._password, method=self._login_method
+            )
+        except BaseException:
+            # A login that dies half way (a silent recorder, a key it would not
+            # give) must not keep the socket: it holds one of ~10 slots.
+            await self._conn.close()
+            raise
         ret = reply.get("Ret", Ret.UNKNOWN_ERROR)
         if ret not in OK_CODES:
             await self._conn.close()
