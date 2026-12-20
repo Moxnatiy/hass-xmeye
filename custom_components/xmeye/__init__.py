@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.typing import ConfigType
@@ -14,7 +14,9 @@ from homeassistant.helpers.typing import ConfigType
 from . import debuglog
 from .const import (
     CONF_ENABLE_PANEL,
+    CONF_LOGIN_METHOD,
     DOMAIN,
+    LOGIN_METHODS,
     PANEL_ICON,
     PANEL_STATIC_PATH,
     PANEL_TITLE,
@@ -25,6 +27,7 @@ from .entity import recorder_device_info
 from .http import async_register_http
 from .services import async_setup_services, async_unload_services
 from .websocket import async_register_websocket_api
+from .xmeyelib import auth
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,6 +54,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: XmeyeConfigEntry) -> bool:
     """Connect to the recorder and bring up its entities."""
+    # Set for the recorder rather than passed to each connection: live views,
+    # snapshots, downloads and PTZ each open their own, and all must agree.
+    auth.prefer(
+        entry.data[CONF_HOST],
+        int(entry.data[CONF_PORT]),
+        LOGIN_METHODS.get(entry.data.get(CONF_LOGIN_METHOD, "")),
+    )
     client = await async_create_client(hass, dict(entry.data))
     coordinator = XmeyeCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
@@ -81,6 +91,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: XmeyeConfigEntry) -> bo
         coordinator: XmeyeCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
         await coordinator.ptz.close()
         await coordinator.client.close()
+        auth.forget(entry.data[CONF_HOST], int(entry.data[CONF_PORT]))
 
     if not hass.data[DOMAIN]:
         await _async_remove_panel(hass)

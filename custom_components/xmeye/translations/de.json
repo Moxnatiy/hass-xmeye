@@ -12,6 +12,13 @@
           "rtsp_port": "RTSP-Port"
         }
       },
+      "login": {
+        "title": "Art der Anmeldung",
+        "description": "Beide Arten der Anmeldung wurden eben an {host} ausprobiert.\n\n**Verschlüsselt.** Benutzername, Passwort und alle Befehle werden verschlüsselt übertragen (RSA-Anmeldung, AES-Sitzung).\n\n{encrypted_result}\n\n**Unverschlüsselt.** Das Passwort geht als MD5-Hash, der so viel wert ist wie das Passwort selbst, und Befehle sind im Netzwerk lesbar. So arbeiten ältere Rekorder.\n\n{plain_result}\n\nWählbar ist nur eine Art, die funktioniert hat.",
+        "data": {
+          "login_method": "Anmeldung"
+        }
+      },
       "reauth_confirm": {
         "title": "Passwort geändert",
         "description": "Gib das aktuelle Passwort für {host} ein.",
@@ -23,6 +30,8 @@
     "error": {
       "cannot_connect": "Rekorder ist nicht erreichbar",
       "invalid_auth": "Falscher Benutzername oder falsches Passwort",
+      "login_unsupported": "Der Rekorder hat beide Arten der Anmeldung abgelehnt. Bitte ein Issue mit einem Debug-Log eröffnen.",
+      "login_method_failed": "Diese Art der Anmeldung hat am Rekorder nicht funktioniert; bitte eine grün markierte wählen",
       "unknown": "Unerwarteter Fehler"
     },
     "abort": {
@@ -55,6 +64,12 @@
     }
   },
   "selector": {
+    "login_method": {
+      "options": {
+        "encrypted": "Verschlüsselt (RSA + AES)",
+        "plain": "Unverschlüsselt (MD5-Hash)"
+      }
+    },
     "stream": {
       "options": {
         "main": "Hauptstream",

@@ -12,6 +12,13 @@
           "rtsp_port": "RTSP port"
         }
       },
+      "login": {
+        "title": "How to log in",
+        "description": "Both ways of logging in were just tried on {host}.\n\n**Encrypted.** The user name, the password and every command travel encrypted (RSA login, AES session).\n\n{encrypted_result}\n\n**Plain.** The password goes as an MD5 hash that is as good as the password, and commands travel readable on the network. The way older recorders work.\n\n{plain_result}\n\nOnly a way that worked can be chosen.",
+        "data": {
+          "login_method": "Log in"
+        }
+      },
       "reauth_confirm": {
         "title": "Password changed",
         "description": "Enter the current password for {host}.",
@@ -23,6 +30,8 @@
     "error": {
       "cannot_connect": "Cannot reach the recorder",
       "invalid_auth": "Wrong username or password",
+      "login_unsupported": "The recorder refused both ways of logging in. Please open an issue and attach a debug log.",
+      "login_method_failed": "This way of logging in did not work on the recorder; pick one marked green",
       "unknown": "Unexpected error"
     },
     "abort": {
@@ -55,6 +64,12 @@
     }
   },
   "selector": {
+    "login_method": {
+      "options": {
+        "encrypted": "Encrypted (RSA + AES)",
+        "plain": "Plain (MD5 hash)"
+      }
+    },
     "stream": {
       "options": {
         "main": "Main stream",

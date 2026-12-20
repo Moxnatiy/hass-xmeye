@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 from typing import Any
 
 import voluptuous as vol
@@ -38,6 +39,7 @@ from .const import (
     CONF_DEFAULT_LIVE_STREAM,
     CONF_DEFAULT_PLAYER,
     CONF_ENABLE_PANEL,
+    CONF_LOGIN_METHOD,
     CONF_MAX_CONNECTIONS,
     CONF_RTSP_PORT,
     CONF_SCAN_INTERVAL,
@@ -49,6 +51,9 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_USERNAME,
     DOMAIN,
+    LOGIN_ENCRYPTED,
+    LOGIN_METHODS,
+    LOGIN_PLAIN,
     MAX_MAX_CONNECTIONS,
     MAX_SCAN_INTERVAL,
     MIN_MAX_CONNECTIONS,
@@ -58,7 +63,7 @@ from .const import (
     STREAM_MAIN,
     STREAM_SUB,
 )
-from .xmeyelib import LoginFailed, XmeyeClient, XmeyeError
+from .xmeyelib import LoginCheck, LoginFailed, Ret, XmeyeClient, XmeyeError, check_logins
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -90,6 +95,7 @@ async def _async_probe(data: dict[str, Any]) -> dict[str, Any]:
         username=data[CONF_USERNAME],
         password=data[CONF_PASSWORD],
         port=int(data[CONF_PORT]),
+        login_method=LOGIN_METHODS.get(data.get(CONF_LOGIN_METHOD, "")),
     )
     try:
         await client.login()
@@ -105,6 +111,38 @@ async def _async_probe(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _why_nothing_works(checks: dict[str, LoginCheck]) -> str:
+    """The error for the first step when neither way in worked."""
+    answered = [c for c in checks.values() if c.ret is not None and not c.skipped]
+    # an answer other than "wrong algorithm" is the recorder judging the credentials
+    if any(c.ret not in (None, Ret.ALGORITHM_ERROR) for c in answered):
+        return "invalid_auth"
+    if answered:
+        return "login_unsupported"
+    return "cannot_connect"
+
+
+def _check_placeholders(checks: dict[str, LoginCheck]) -> dict[str, str]:
+    """What the login step says about each way in: a green or a red box.
+
+    The box is Home Assistant's own ``ha-alert``, which its markdown lets
+    through. It comes in as a placeholder because translations may not carry
+    HTML; the recorder's words inside it are escaped.
+    """
+    placeholders = {}
+    for name, method in LOGIN_METHODS.items():
+        check = checks[method]
+        if check.ok:
+            # the box's own icon already says whether it worked
+            state, text = "success", f"{round(check.seconds * 1000)} ms"
+        else:
+            state, text = "error", check.error
+        placeholders[f"{name}_result"] = (
+            f'<ha-alert alert-type="{state}">{escape(text)}</ha-alert>'
+        )
+    return placeholders
+
+
 class XmeyeConfigFlow(ConfigFlow, domain=DOMAIN):
     """Adding a recorder."""
 
@@ -112,10 +150,13 @@ class XmeyeConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._reauth_entry: ConfigEntry | None = None
+        self._data: dict[str, Any] = {}
+        self._checks: dict[str, LoginCheck] = {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        """Where the recorder is and who logs in; then both ways in are tried."""
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -127,24 +168,23 @@ class XmeyeConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_RTSP_PORT: int(user_input.get(CONF_RTSP_PORT, DEFAULT_RTSP_PORT)),
             }
             try:
-                probe = await _async_probe(data)
-            except LoginFailed:
-                errors["base"] = "invalid_auth"
-            except XmeyeError:
-                errors["base"] = "cannot_connect"
+                checks = await check_logins(
+                    data[CONF_HOST],
+                    data[CONF_USERNAME],
+                    data[CONF_PASSWORD],
+                    port=data[CONF_PORT],
+                )
             except Exception:  # noqa: BLE001
-                _LOGGER.exception("Unexpected error while connecting")
+                _LOGGER.exception("Unexpected error while trying to log in")
                 errors["base"] = "unknown"
             else:
-                # The serial number is steadier than an IP, which DHCP may change.
-                unique = probe["serial"] or f"{data[CONF_HOST]}:{data[CONF_PORT]}"
-                await self.async_set_unique_id(unique)
-                self._abort_if_unique_id_configured(updates=data)
-                return self.async_create_entry(
-                    title=probe["model"] or data[CONF_HOST],
-                    data=data,
-                    options={CONF_CHANNELS: probe["channels"]},
-                )
+                for check in checks.values():
+                    _LOGGER.debug("Login check on %s: %s", data[CONF_HOST], check)
+                if any(c.ok for c in checks.values()):
+                    self._data = data
+                    self._checks = checks
+                    return await self.async_step_login()
+                errors["base"] = _why_nothing_works(checks)
 
         return self.async_show_form(
             step_id="user",
@@ -152,6 +192,68 @@ class XmeyeConfigFlow(ConfigFlow, domain=DOMAIN):
                 STEP_USER_SCHEMA, user_input or {}
             ),
             errors=errors,
+        )
+
+    async def async_step_login(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Both ways in, as they fared, and the choice between them.
+
+        A way that failed stays on the list, in red with the reason, because
+        knowing that the recorder refuses one is worth seeing; it just cannot
+        be chosen.
+        """
+        errors: dict[str, str] = {}
+        checks = self._checks
+
+        if user_input is not None:
+            choice = user_input[CONF_LOGIN_METHOD]
+            if not checks[LOGIN_METHODS[choice]].ok:
+                errors[CONF_LOGIN_METHOD] = "login_method_failed"
+            else:
+                data = {**self._data, CONF_LOGIN_METHOD: choice}
+                try:
+                    probe = await _async_probe(data)
+                except LoginFailed:
+                    errors["base"] = "invalid_auth"
+                except XmeyeError:
+                    errors["base"] = "cannot_connect"
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("Unexpected error while connecting")
+                    errors["base"] = "unknown"
+                else:
+                    # The serial number is steadier than an IP, which DHCP may change.
+                    unique = probe["serial"] or f"{data[CONF_HOST]}:{data[CONF_PORT]}"
+                    await self.async_set_unique_id(unique)
+                    self._abort_if_unique_id_configured(updates=data)
+                    return self.async_create_entry(
+                        title=probe["model"] or data[CONF_HOST],
+                        data=data,
+                        options={CONF_CHANNELS: probe["channels"]},
+                    )
+
+        # Encrypted when it works: the plain login sends a hash that is as good
+        # as the password, readable by anyone on the network.
+        default = LOGIN_ENCRYPTED if checks[LOGIN_METHODS[LOGIN_ENCRYPTED]].ok else LOGIN_PLAIN
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_LOGIN_METHOD, default=default): SelectSelector(
+                    SelectSelectorConfig(
+                        options=list(LOGIN_METHODS),
+                        mode=SelectSelectorMode.LIST,
+                        translation_key=CONF_LOGIN_METHOD,
+                    )
+                )
+            }
+        )
+        return self.async_show_form(
+            step_id="login",
+            data_schema=self.add_suggested_values_to_schema(schema, user_input or {}),
+            errors=errors,
+            description_placeholders={
+                "host": self._data[CONF_HOST],
+                **_check_placeholders(checks),
+            },
         )
 
     async def async_step_reauth(

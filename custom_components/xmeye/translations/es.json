@@ -12,6 +12,13 @@
           "rtsp_port": "Puerto RTSP"
         }
       },
+      "login": {
+        "title": "Cómo iniciar sesión",
+        "description": "Se acaban de probar las dos formas de iniciar sesión en {host}.\n\n**Cifrada.** El usuario, la contraseña y todos los comandos viajan cifrados (inicio de sesión RSA, sesión AES).\n\n{encrypted_result}\n\n**Sin cifrar.** La contraseña va como un hash MD5 que vale tanto como la propia contraseña, y los comandos se leen en la red tal cual. Así funcionan los grabadores más antiguos.\n\n{plain_result}\n\nSolo se puede elegir una forma que haya funcionado.",
+        "data": {
+          "login_method": "Inicio de sesión"
+        }
+      },
       "reauth_confirm": {
         "title": "La contraseña ha cambiado",
         "description": "Introduce la contraseña actual de {host}.",
@@ -23,6 +30,8 @@
     "error": {
       "cannot_connect": "No se puede acceder al grabador",
       "invalid_auth": "Usuario o contraseña incorrectos",
+      "login_unsupported": "El grabador rechazó las dos formas de iniciar sesión. Abre una incidencia y adjunta un registro de depuración.",
+      "login_method_failed": "Esta forma de iniciar sesión no funcionó en el grabador; elige una marcada en verde",
       "unknown": "Error inesperado"
     },
     "abort": {
@@ -55,6 +64,12 @@
     }
   },
   "selector": {
+    "login_method": {
+      "options": {
+        "encrypted": "Cifrada (RSA + AES)",
+        "plain": "Sin cifrar (hash MD5)"
+      }
+    },
     "stream": {
       "options": {
         "main": "Flujo principal",

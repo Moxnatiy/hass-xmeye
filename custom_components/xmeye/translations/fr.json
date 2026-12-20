@@ -12,6 +12,13 @@
           "rtsp_port": "Port RTSP"
         }
       },
+      "login": {
+        "title": "Mode de connexion",
+        "description": "Les deux modes de connexion viennent d'être essayés sur {host}.\n\n**Chiffré.** Le nom d'utilisateur, le mot de passe et toutes les commandes circulent chiffrés (connexion RSA, session AES).\n\n{encrypted_result}\n\n**En clair.** Le mot de passe part sous forme de hachage MD5, qui vaut le mot de passe lui-même, et les commandes sont lisibles sur le réseau. C'est ainsi que fonctionnent les enregistreurs plus anciens.\n\n{plain_result}\n\nSeul un mode qui a fonctionné peut être choisi.",
+        "data": {
+          "login_method": "Connexion"
+        }
+      },
       "reauth_confirm": {
         "title": "Mot de passe modifié",
         "description": "Saisissez le mot de passe actuel de {host}.",
@@ -23,6 +30,8 @@
     "error": {
       "cannot_connect": "Impossible de joindre l'enregistreur",
       "invalid_auth": "Nom d'utilisateur ou mot de passe incorrect",
+      "login_unsupported": "L'enregistreur a refusé les deux modes de connexion. Merci d'ouvrir un ticket avec un journal de débogage.",
+      "login_method_failed": "Ce mode de connexion n'a pas fonctionné sur l'enregistreur ; choisissez-en un marqué en vert",
       "unknown": "Erreur inattendue"
     },
     "abort": {
@@ -55,6 +64,12 @@
     }
   },
   "selector": {
+    "login_method": {
+      "options": {
+        "encrypted": "Chiffré (RSA + AES)",
+        "plain": "En clair (hachage MD5)"
+      }
+    },
     "stream": {
       "options": {
         "main": "Flux principal",

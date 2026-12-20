@@ -16,6 +16,14 @@ CONF_SCAN_INTERVAL: Final = "scan_interval"
 CONF_RTSP_PORT: Final = "rtsp_port"
 CONF_USE_RTSP: Final = "use_rtsp"
 CONF_ENABLE_PANEL: Final = "enable_panel"
+#: How the integration logs in, picked when the recorder is added after both
+#: ways were tried. Absent in entries made before there was a choice, which
+#: keeps the automatic behaviour: plain first, RSA after a Ret 124.
+CONF_LOGIN_METHOD: Final = "login_method"
+LOGIN_ENCRYPTED: Final = "encrypted"
+LOGIN_PLAIN: Final = "plain"
+#: The integration's names for the library's.
+LOGIN_METHODS: Final = {LOGIN_ENCRYPTED: "rsa", LOGIN_PLAIN: "plain"}
 #: The panel's initial player and live stream, so a user who always wants, say,
 #: HLS on the main stream does not have to switch it by hand every time.
 CONF_DEFAULT_PLAYER: Final = "default_player"
