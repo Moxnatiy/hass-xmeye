@@ -51,8 +51,11 @@ so everything stays on your network.
   stops by itself if the browser goes quiet mid-press.
 - **Sound.** A speaker on each tile and in the single-camera view plays the
   camera's microphone, decoded in the browser.
-- **Works on a phone.** Home Assistant's own top bar and menu button, and a
-  channel list that folds away so the wall gets the width.
+- **Works on a phone.** Home Assistant's own top bar and menu button, the
+  sections as a row of icons, and a channel list that folds away so the wall
+  gets the width.
+- **Encrypted login.** Recorders that refuse the plain login are reached over
+  RSA, with every command in AES; on the rest it is your choice.
 
 <table>
   <tr>
@@ -63,18 +66,27 @@ so everything stays on your network.
     </td>
     <td width="50%" valign="top">
       <img src="https://raw.githubusercontent.com/Moxnatiy/hass-xmeye/main/docs/images/settings.jpg"
-           alt="The settings editor showing motion detection for one channel">
+           alt="The settings editor showing the recording schedule of one channel">
       <p align="center"><sub><b>Settings</b> — the recorder's own configuration, per channel</sub></p>
     </td>
   </tr>
 </table>
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/Moxnatiy/hass-xmeye/main/docs/images/mobile.jpg"
-       alt="The panel on a phone, with Home Assistant's menu button and the channel list folded away"
-       width="320"><br>
-  <sub><b>On a phone</b> — the menu button, and the channel list put away behind <b>CH</b></sub>
-</p>
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="https://raw.githubusercontent.com/Moxnatiy/hass-xmeye/main/docs/images/device-card.jpg"
+           alt="The recorder's card open under the i: address, firmware and its figures as tiles">
+      <p align="center"><sub><b>The "i"</b> — the recorder's figures in one card, out of the wall's way</sub></p>
+    </td>
+    <td width="50%" valign="top" align="center">
+      <img src="https://raw.githubusercontent.com/Moxnatiy/hass-xmeye/main/docs/images/mobile.jpg"
+           alt="The panel on a phone: the sections as a row of icons under the title, and the wall"
+           width="300">
+      <p align="center"><sub><b>On a phone</b> — the sections as a row of icons, the wall right under them</sub></p>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -111,6 +123,24 @@ and restart Home Assistant.
 **Settings → Devices & services → Add integration → XMeye**, and give it the
 recorder's address, a user and its password. The DVRIP (34567) and RTSP (554)
 ports can be changed if yours are not the standard ones.
+
+The next step tries both ways of logging in on the recorder and shows how each
+fared, in green or in red with the reason:
+
+- **Encrypted** — an RSA login, then every command in AES. Newer firmware may
+  accept only this one and refuse the plain login with `Ret 124`.
+- **Plain** — the classic Sofia login. The password goes as an MD5 hash that is
+  as good as the password, and commands travel readable on the network.
+
+Encrypted is picked when it works; only a way that worked can be chosen.
+Recorders added before 0.9.0 keep logging in as before, falling back to the
+encrypted login by themselves when the plain one is refused.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Moxnatiy/hass-xmeye/main/docs/images/login-method.jpg"
+       alt="The login step: both ways of logging in tried, each marked green with its time"
+       width="420">
+</p>
 
 ## Options
 
