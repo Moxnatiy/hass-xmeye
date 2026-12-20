@@ -16,16 +16,26 @@ narrow window, or when the sidebar is set to hide — and opens the sidebar the
 way every other panel's does. Before it, a phone had no way back to the sidebar
 at all: Home Assistant hides it there and expects the panel to offer the button.
 
-The address and firmware sit behind an "i" beside the title. They are read once,
-when filing a bug, and were a long grey line under the name on every visit. The
-details show on hover and on focus, since a phone has no hover and a tap focuses
-the button; on a narrow screen they span the bar, because the firmware string is
-longer than the room to the right of the "i", and its end — the part that differs
-between builds — was being cut off.
+Everything else about the recorder sits behind an "i" beside the title, in one
+card: the address and firmware, then its figures as tiles — channels online and
+recording, total bitrate, disk use with a meter, the archive's first and last
+day, uptime and the recorder's clock. They took a row of their own above the
+tabs and pushed the wall down on every visit; the panel is opened to look at the
+cameras. The card shows on hover and on focus, since a phone has no hover and a
+tap focuses the button, and its figures stay current while it is open. On a
+narrow screen it spans the bar, so the firmware string wraps instead of losing
+its end, the part that differs between builds.
+
+The sections are icons in the same bar, with the open one spelled out in a pill;
+every icon carries its name as a tooltip and for screen readers. On a phone they
+get a row of their own under the title. At the right end of the bar is what is
+worth seeing at a glance: a blinking REC with the number of channels recording,
+and a warning when the recorder reports no disk. A full disk is not flagged — a
+recorder that overwrites its oldest footage sits at 100% for good.
 
 ## Tabs
 
-**Overview** — the video wall, plus the recorder's figures in the header.
+**Overview** — the video wall.
 
 **Channels** — every channel in a table: state, resolution, bitrate, whether it
 is recording and whether it sees motion. The live pictures are on the wall.

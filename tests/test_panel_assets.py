@@ -318,18 +318,39 @@ def test_a_held_ptz_key_is_let_go_every_way_a_pointer_can_leave() -> None:
     assert "stopPropagation" in body, "a press on the pad would open the camera"
 
 
-def test_every_copy_of_a_live_figure_is_updated() -> None:
-    """On a phone the recorder's figures are drawn twice, once inside the "i".
+def _method(source: str, name: str) -> str:
+    parts = source.split(f"\n  {name}(", 1)
+    assert len(parts) == 2, f"{name} is gone; this test needs updating"
+    return parts[1].split("\n  }\n", 1)[0]
 
-    ``_patch`` refreshes them by ``data-field``; reading only the first match
-    left the copy the viewer actually sees frozen at the moment the page loaded.
+
+def test_the_figures_live_behind_the_i_and_stay_current() -> None:
+    """The recorder's figures are in the card behind the "i", on every screen.
+
+    They had a row of their own above the tabs on a desktop, which pushed the
+    wall down. The card is drawn once and kept current by ``_patch`` through
+    ``data-field``, the status marks in the bar through ``data-status``.
     """
     source = (PANEL_DIR / "xmeye-panel.js").read_text(encoding="utf-8")
-    patch = source.split("\n  _patch() {", 1)
-    assert len(patch) == 2, "_patch is gone; this test needs updating"
-    body = patch[1].split("\n  }\n", 1)[0]
-    assert "querySelectorAll(`[data-field=" in body, "only the first copy is updated"
-    assert 'class="tip-facts"' in source, "the figures are no longer in the tip"
+    shell = _method(source, "_shell")
+    assert "this._deviceCard(d)" in shell, "the card is no longer behind the i"
+    assert "<header>" not in shell, "the figures are back in a row of their own"
+    assert 'data-field="${field}"' in _method(source, "_deviceCard")
+    patch = _method(source, "_patch")
+    assert "querySelectorAll(`[data-field=" in patch
+    assert "[data-status]" in patch, "the recording mark would freeze"
+
+
+def test_every_tab_has_an_icon_and_a_name() -> None:
+    """The tabs are icons; each still has its label as tooltip and accessible name."""
+    source = (PANEL_DIR / "xmeye-panel.js").read_text(encoding="utf-8")
+    shell = _method(source, "_shell")
+    keys = re.findall(r'\["(\w+)", t\("', shell)
+    assert keys, "the tab list is no longer built from [key, label] pairs"
+    icons = source.split("const TAB_ICONS = {", 1)[1].split("};", 1)[0]
+    for key in keys:
+        assert re.search(rf"\b{key}: \"mdi:[\w-]+\"", icons), f"tab {key} has no icon"
+    assert 'aria-label="${label}"' in shell and 'title="${label}"' in shell
 
 
 def test_switching_sound_does_not_reload_the_tile() -> None:

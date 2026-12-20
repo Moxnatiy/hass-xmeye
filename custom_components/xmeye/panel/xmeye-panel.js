@@ -188,6 +188,18 @@ const channelsIcon = () =>
 //: administrators only, so nobody else is shown them.
 const ADMIN_TABS = ["config", "settings", "log", "debug"];
 
+//: Each section's icon in the bar. Home Assistant's own Material Design set,
+//: through its ha-icon, so they match the icons in the sidebar beside them.
+const TAB_ICONS = {
+  overview: "mdi:view-grid-outline",
+  channels: "mdi:cctv",
+  archive: "mdi:history",
+  config: "mdi:tune-variant",
+  settings: "mdi:cog-outline",
+  log: "mdi:text-box-outline",
+  debug: "mdi:clipboard-pulse-outline",
+};
+
 //: Preset slots on the pad. The recorder takes up to 255; eight is what fits a
 //: quarter tile and what a camera watching one yard actually needs.
 const PTZ_PRESETS = 8;
@@ -1464,8 +1476,6 @@ class XmeyePanel extends HTMLElement {
     if (!this._detail) return;
     const d = this._detail;
     const root = this.shadowRoot;
-    // Every match, not the first: on a phone the facts are drawn a second time
-    // inside the "i", and the copy there went stale while the hidden one ticked.
     const set = (field, value) => {
       root.querySelectorAll(`[data-field="${field}"]`).forEach((el) => {
         if (el.textContent !== String(value)) el.textContent = value;
@@ -1481,6 +1491,16 @@ class XmeyePanel extends HTMLElement {
     set("facts_archive_hint", t("to {day}", { day: fmtDay(d.archive.to) }));
     set("facts_uptime", fmtDuration(d.device.uptime_seconds));
     set("facts_uptime_hint", fmtClockFull(d.device.device_time));
+    const meter = root.querySelector("[data-meter]");
+    if (meter) meter.style.width = `${disk ? disk.used_percent : 0}%`;
+    const status = root.querySelector("[data-status]");
+    const chips = this._statusChips(d);
+    // Compared with what was written, not with innerHTML, which the browser
+    // re-serialises: rewriting every poll would restart the blinking dot.
+    if (status && this._statusDrawn !== chips) {
+      status.innerHTML = chips;
+      this._statusDrawn = chips;
+    }
 
     d.channels.forEach((channel) => {
       const cell = root.querySelector(`.cell[data-channel="${channel.index}"]`);
@@ -2177,78 +2197,122 @@ class XmeyePanel extends HTMLElement {
     // sidebar at all — Home Assistant hides the sidebar there and expects the
     // panel to offer the button, which this one never did.
     //
-    // The address and firmware go behind an "i" next to the title. They are
-    // read once, when filing a bug, and they were a long grey line under the
-    // name on every visit. On a phone the recorder's figures join them there:
-    // two rows of them pushed the wall below the fold, and a phone is opened
-    // to look at the cameras.
+    // Everything else about the recorder goes behind an "i" next to the title:
+    // the address and firmware, read once when filing a bug, and the figures,
+    // which took a row of their own above the tabs and pushed the wall down on
+    // every visit. The panel is opened to look at the cameras.
     const details = d
       ? `<span class="info">
            <button class="ghost icon" aria-describedby="devicetip"
-                   aria-label="${t("Device details")}">${infoIcon()}</button>
-           <span class="tip" id="devicetip" role="tooltip">
-             <span class="tip-row">${escapeHtml(d.host)}</span>
-             <span class="tip-row mono">${escapeHtml(d.device.firmware || "")}</span>
-             <span class="tip-facts">${this._headerFacts(d)}</span>
-           </span>
+                   aria-label="${t("Device details")}"><ha-icon
+                   icon="mdi:information-outline"></ha-icon></button>
+           <span class="tip" id="devicetip" role="tooltip">${this._deviceCard(d)}</span>
          </span>`
       : "";
+
+    // The tabs live in the bar too, as icons, with the one open spelled out.
+    // Seven labels side by side did not fit beside the title, and a row of
+    // their own was the other half of what kept the wall down the page. The
+    // label stays as the tooltip and the accessible name of every icon.
+    const nav = `
+      <nav class="tabs" aria-label="${t("Sections")}">
+        ${tabs
+          .map(
+            ([key, label]) => `
+          <button class="tab ${this._tab === key ? "active" : ""}" data-tab="${key}"
+                  title="${label}" aria-label="${label}"
+                  ${this._tab === key ? 'aria-current="page"' : ""}>
+            <ha-icon icon="${TAB_ICONS[key]}"></ha-icon><span class="tab-label">${label}</span>
+          </button>`
+          )
+          .join("")}
+      </nav>`;
 
     return `
       <div class="appbar">
         <span class="menu-slot" id="menuslot"></span>
         <h1 class="title">${escapeHtml(d ? d.device.model || d.title : "XMeye")}</h1>
         ${details}
-        <span class="appbar-end">${picker}</span>
+        ${nav}
+        <span class="appbar-end">
+          <span class="status" data-status>${(this._statusDrawn = d ? this._statusChips(d) : "")}</span>
+          ${picker}
+        </span>
       </div>
       <div class="page">
-        ${d ? `<header>${this._headerFacts(d)}</header>` : ""}
-        <nav>
-          ${tabs
-            .map(
-              ([key, label]) =>
-                `<button class="tab ${this._tab === key ? "active" : ""}" data-tab="${key}">${label}</button>`
-            )
-            .join("")}
-        </nav>
         <main>${body}</main>
         ${this._live !== null ? this._liveOverlay() : ""}
       </div>`;
   }
 
   /**
-   * Recorder facts in the header.
-   *
-   * This used to take six cards and half the screen, repeating the model that
-   * the title already shows. Here the same numbers sit side by side and leave
-   * the room to what matters: the channel wall.
+   * What stays in the bar when everything else went behind the "i": the
+   * recording mark, and a missing disk. A full disk is not on the list — a
+   * recorder that overwrites its oldest footage sits at 100% for good, and an
+   * alarm that never goes out is one nobody reads.
    */
-  _headerFacts(d) {
+  _statusChips(d) {
+    const recording = d.totals.recording;
     const disk = d.storage[0] && d.storage[0].partitions[0];
-    const facts = [
-      [t("Channels"), `${d.channels.filter((c) => c.online).length} / ${d.device.channels}`,
-       t("recording: {count}", { count: d.totals.recording }), "facts_channels"],
-      [t("Stream"), fmtBitrate(d.totals.bitrate), "", "facts_bitrate"],
-      [t("Disk"), disk ? `${disk.used_percent}%` : "—",
-       disk ? `${(disk.total_mb / 1024).toFixed(0)} ${t("GB")}` : "", "facts_disk"],
-      [t("Archive"), fmtDay(d.archive.from), t("to {day}", { day: fmtDay(d.archive.to) }),
-       "facts_archive"],
-      [t("Uptime"), fmtDuration(d.device.uptime_seconds), fmtClockFull(d.device.device_time),
-       "facts_uptime"],
-    ];
+    return [
+      recording
+        ? `<span class="bar-chip rec" title="${t("recording: {count}", { count: recording })}">
+             <span class="rec-dot"></span>REC ${recording}</span>`
+        : "",
+      disk
+        ? ""
+        : `<span class="bar-chip alarm"><ha-icon icon="mdi:harddisk-remove"></ha-icon>${t("No disk")}</span>`,
+    ].join("");
+  }
+
+  /** The card behind the "i": who the recorder is, then its figures as tiles. */
+  _deviceCard(d) {
+    const disk = d.storage[0] && d.storage[0].partitions[0];
+    const tiles = this._facts(d).map(([label, value, hint, field, icon]) => {
+      const meter =
+        field === "facts_disk"
+          ? `<span class="meter"><i data-meter style="width:${disk ? disk.used_percent : 0}%"></i></span>`
+          : "";
+      return `
+        <span class="fact ${field === "facts_disk" ? "wide" : ""}">
+          <ha-icon icon="${icon}"></ha-icon>
+          <span class="fact-body">
+            <span class="fact-label">${label}</span>
+            <span class="fact-value" data-field="${field}">${value}</span>
+            <span class="fact-hint" data-field="${field}_hint">${hint}</span>
+            ${meter}
+          </span>
+        </span>`;
+    });
     return `
-      <div class="facts">
-        ${facts
-          .map(
-            ([label, value, hint, field]) => `
-          <div class="fact">
-            <div class="fact-label">${label}</div>
-            <div class="fact-value" data-field="${field}">${value}</div>
-            <div class="fact-hint" data-field="${field}_hint">${hint}</div>
-          </div>`
-          )
-          .join("")}
-      </div>`;
+      <span class="card-head">
+        <span class="card-avatar"><ha-icon icon="mdi:cctv"></ha-icon></span>
+        <span class="card-who">
+          <span class="card-model">${escapeHtml(d.device.model || d.title)}</span>
+          <span class="tip-row mono">${escapeHtml(d.host)}</span>
+          <span class="tip-row mono">${escapeHtml(d.device.firmware || "")}</span>
+        </span>
+      </span>
+      <span class="facts">${tiles.join("")}</span>`;
+  }
+
+  /**
+   * The recorder's figures: label, value, hint, the field _patch keeps
+   * current, and the icon of the tile.
+   */
+  _facts(d) {
+    const disk = d.storage[0] && d.storage[0].partitions[0];
+    return [
+      [t("Channels"), `${d.channels.filter((c) => c.online).length} / ${d.device.channels}`,
+       t("recording: {count}", { count: d.totals.recording }), "facts_channels", "mdi:cctv"],
+      [t("Stream"), fmtBitrate(d.totals.bitrate), "", "facts_bitrate", "mdi:speedometer"],
+      [t("Disk"), disk ? `${disk.used_percent}%` : "—",
+       disk ? `${(disk.total_mb / 1024).toFixed(0)} ${t("GB")}` : "", "facts_disk", "mdi:harddisk"],
+      [t("Archive"), fmtDay(d.archive.from), t("to {day}", { day: fmtDay(d.archive.to) }),
+       "facts_archive", "mdi:calendar-range"],
+      [t("Uptime"), fmtDuration(d.device.uptime_seconds), fmtClockFull(d.device.device_time),
+       "facts_uptime", "mdi:timer-outline"],
+    ];
   }
 
   /**
@@ -5835,61 +5899,98 @@ const STYLES = `
      bar — a framed button there reads as a form control. */
   .appbar button.icon { color: inherit; opacity:.7; border:0; background:none;
     border-radius:50%; padding:9px; }
+  .info button.icon { display:grid; place-items:center; padding:8px; }
+  .info ha-icon { --mdc-icon-size:22px; }
   .appbar button.icon:hover, .appbar button.icon:focus-visible { opacity:1;
     background: color-mix(in srgb, currentColor 10%, transparent); }
 
-  /* The address and firmware, behind the "i". Shown on hover and on focus —
-     focus because a phone has no hover, and a tap focuses the button. */
-  .info { position:relative; display:inline-flex; }
-  .info .tip { display:none; position:absolute; top:calc(100% + 6px); left:-4px; z-index:6;
-    padding:8px 11px; border-radius:8px; font-size:13px; line-height:1.5;
-    max-width: calc(100vw - 32px); white-space:nowrap;
+  /* The recorder's card, behind the "i". Shown on hover and on focus — focus
+     because a phone has no hover, and a tap focuses the button. */
+  .info { position:relative; display:inline-flex; flex:none; }
+  .info .tip { display:none; position:absolute; top:calc(100% + 10px); left:-10px; z-index:6;
+    box-sizing:border-box; width:380px; max-width:calc(100vw - 24px); padding:16px;
+    border-radius:18px; font-size:14px; line-height:1.35;
     background: var(--card-background-color); color: var(--primary-text-color);
-    border:1px solid var(--divider-color); box-shadow:0 4px 14px rgba(0,0,0,.25); }
+    border:1px solid var(--divider-color); box-shadow:0 18px 40px rgba(0,0,0,.45); }
+  /* The gap between the button and the card, bridged so the pointer can cross
+     it without the card closing under it. */
+  .info .tip::before { content:""; position:absolute; left:0; right:0; top:-12px; height:12px; }
   .info:hover .tip, .info:focus-within .tip { display:block; }
-  .tip-row { display:block; overflow:hidden; text-overflow:ellipsis; }
-  /* On a phone the "i" sits a third of the way across and the firmware string
-     is longer than what is left, so the tip hung off the right-hand edge with
-     the end of the version cut away — the part that differs between builds.
-     There it spans the bar instead, and the version wraps rather than vanishes. */
-  .tip-facts { display:none; }
-  @media (max-width: 600px) {
-    .info { position:static; }
-    .info .tip { left:12px; right:12px; top:calc(100% - 2px); max-width:none;
-      white-space:normal; }
-    .tip-row { overflow:visible; overflow-wrap:anywhere; }
-    /* The figures move into the "i" — see _shell. */
-    .page > header { display:none; }
-    .tip-facts { display:block; margin-top:8px; padding-top:10px;
-      border-top:1px solid var(--divider-color); }
-    .tip-facts .facts { gap:10px 22px; }
-    .tip-facts .fact-value { font-size:15px; }
-  }
+  .card-head { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+  .card-avatar { flex:none; display:grid; place-items:center; width:40px; height:40px;
+    border-radius:12px; color: var(--primary-color);
+    background: color-mix(in srgb, var(--primary-color) 18%, transparent); }
+  .card-who { display:flex; flex-direction:column; min-width:0; }
+  .card-model { font-size:16px; font-weight:500; }
+  .tip-row { display:block; overflow-wrap:anywhere; }
   .tip-row.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size:12px;
     color: var(--secondary-text-color); }
+  .facts { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .fact { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; border-radius:12px;
+    background: color-mix(in srgb, var(--primary-text-color) 5%, transparent); }
+  .fact.wide { grid-column: span 2; }
+  .fact ha-icon { --mdc-icon-size:20px; color: var(--secondary-text-color); margin-top:2px; }
+  .fact-body { display:flex; flex-direction:column; flex:1; min-width:0; }
+  .fact-label { font-size:11px; text-transform:uppercase; letter-spacing:.5px;
+    color: var(--secondary-text-color); }
+  .fact-value { font-size:16px; margin-top:1px; }
+  .fact-hint { font-size:12px; color: var(--secondary-text-color); }
+  .fact-hint:empty { display:none; }
+  .meter { display:block; height:6px; margin-top:6px; border-radius:3px; overflow:hidden;
+    background: color-mix(in srgb, var(--primary-text-color) 12%, transparent); }
+  .meter i { display:block; height:100%; border-radius:3px; background: var(--primary-color); }
+
+  /* The sections, as icons in the bar; the open one spelled out in a pill.
+     The row scrolls rather than pushing the title away when a long recorder
+     name and the recorder picker leave it too little room. */
+  .tabs { display:flex; align-items:center; gap:2px; margin-left:12px; min-width:0;
+    overflow-x:auto; scrollbar-width:none; }
+  .tabs::-webkit-scrollbar { display:none; }
+  .tab { flex:none; display:inline-flex; align-items:center; gap:8px; height:40px; padding:0 9px;
+    border:0; border-radius:20px; background:none; cursor:pointer; font:inherit; font-size:14px;
+    color: var(--secondary-text-color); white-space:nowrap; }
+  .tab ha-icon { --mdc-icon-size:22px; }
+  .tab:hover { color: var(--primary-text-color);
+    background: color-mix(in srgb, var(--primary-text-color) 7%, transparent); }
+  .tab .tab-label { display:none; }
+  .tab.active { padding:0 16px 0 12px; color: var(--primary-color); font-weight:500;
+    background: color-mix(in srgb, var(--primary-color) 16%, transparent); }
+  .tab.active .tab-label { display:inline; }
+  .appbar .title { flex-shrink:0; }
+
+  .status { display:flex; align-items:center; gap:6px; }
+  .bar-chip { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 11px;
+    border-radius:14px; font-size:13px; white-space:nowrap; }
+  .bar-chip ha-icon { --mdc-icon-size:16px; }
+  .bar-chip.rec { color:#fff; background: color-mix(in srgb, var(--error-color, #db4437) 82%, transparent); }
+  .rec-dot { width:8px; height:8px; border-radius:50%; background:#fff;
+    animation: rec-blink 1.6s ease-in-out infinite; }
+  @keyframes rec-blink { 50% { opacity:.3; } }
+  .bar-chip.alarm { color: var(--error-color, #db4437);
+    background: color-mix(in srgb, var(--error-color, #db4437) 14%, transparent); }
+  @media (prefers-reduced-motion: reduce) { .rec-dot { animation:none; } }
+
+  /* A phone: the icons get a row of their own under the title, spread across
+     it, and the card spans the bar instead of hanging off its right edge. */
+  @media (max-width: 700px) {
+    .appbar { flex-wrap:wrap; height:auto; min-height: var(--header-height, 56px);
+      row-gap:0; padding-bottom:4px; }
+    .appbar .title { flex-shrink:1; }
+    .tabs { order:10; flex:1 0 100%; margin:0; justify-content:space-between;
+      padding:0 4px; }
+    .tab { padding:0 10px; }
+    .tab.active { padding:0 10px; }
+    .tab.active .tab-label { display:none; }
+    .info { position:static; }
+    .info .tip { left:12px; right:12px; top:calc(100% - 2px); width:auto; max-width:none; }
+    .fact { padding:9px 10px; }
+  }
 
   header { display:flex; align-items:center; gap:24px; flex-wrap:wrap;
            padding: 4px 0 14px; }
-  /* The recorder's figures, on their own row now that the title has moved up
-     into the bar. */
-  .facts { display:flex; gap:28px; flex-wrap:wrap; }
-  .fact-label { font-size:11px; text-transform:uppercase; letter-spacing:.5px;
-    color: var(--secondary-text-color); }
-  .fact-value { font-size:17px; margin-top:2px; }
-  .fact-hint { font-size:12px; color: var(--secondary-text-color); }
   h1 { margin:0; font-size:26px; font-weight:400; }
   h2 { margin: 28px 0 12px; font-size:18px; font-weight:500; }
   .sub { color: var(--secondary-text-color); font-size:14px; margin-top:4px; }
-  /* Scrolls sideways when the tabs outrun the width, as Home Assistant's own
-     do, without drawing a scrollbar track under them on every narrow screen. */
-  nav { display:flex; gap:4px; border-bottom:1px solid var(--divider-color); margin-bottom:20px;
-        overflow-x:auto; scrollbar-width:none; }
-  nav::-webkit-scrollbar { display:none; }
-  .tab { background:none; border:none; padding:12px 18px; cursor:pointer; font-size:15px;
-         color: var(--secondary-text-color); border-bottom:2px solid transparent;
-         white-space:nowrap; font-family:inherit; }
-  .tab:hover { color: var(--primary-text-color); }
-  .tab.active { color: var(--primary-color); border-bottom-color: var(--primary-color); }
 
   .card { background: var(--card-background-color); border-radius: var(--ha-card-border-radius, 12px);
           box-shadow: var(--ha-card-box-shadow, 0 2px 4px rgba(0,0,0,.08)); padding:16px; }
