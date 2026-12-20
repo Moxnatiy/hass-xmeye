@@ -3337,6 +3337,47 @@ class XmeyePanel extends HTMLElement {
       </table>`;
   }
 
+  /**
+   * Download one recording as a file.
+   *
+   * The browser fetches it by itself, through a signed address, so it lands in
+   * the downloads with the browser's own progress bar and nothing is held in
+   * the page. The server packages it as MP4 on the way and names it for the
+   * camera and the hours — the recorder's own file name says neither.
+   *
+   * The recorder needs a few seconds to log in and reach the first keyframe
+   * before the download shows up, so the button spins meanwhile.
+   */
+  async _downloadRecording(index, button) {
+    const list = this._recordings && this._recordings.recordings;
+    const record = list && list[index];
+    if (!record) return;
+    if (button) button.classList.add("busy");
+    try {
+      const { path } = await this._ws({
+        type: "xmeye/download_url",
+        entry_id: this._entryId,
+        channel: this._selectedChannel,
+        name: record.name,
+        start: record.begin,
+        end: record.end,
+      });
+      const link = document.createElement("a");
+      link.href = path;
+      link.download = "";
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      this._noteDiag("archive", `download ${record.name}`);
+    } catch (err) {
+      this._noteDiag("archive", `download failed: ${err.message || err}`);
+      alert(`${t("Could not download the recording")}: ${err.message || err}`);
+    } finally {
+      if (button) setTimeout(() => button.classList.remove("busy"), 4000);
+    }
+  }
+
   _archive() {
     const d = this._detail;
     const enabled = d.channels.filter((c) => c.enabled);
@@ -3916,12 +3957,12 @@ class XmeyePanel extends HTMLElement {
       </div>
       <table class="data">
         <thead><tr><th>${t("Start")}</th><th>${t("End")}</th><th>${t("Event")}</th>
-              <th>${t("Size")}</th><th>${t("File")}</th></tr></thead>
+              <th>${t("Size")}</th><th class="dl-cell"></th></tr></thead>
         <tbody>
           ${rec.recordings
             .slice(0, 300)
             .map(
-              (r) => `
+              (r, index) => `
             <tr>
               <td>${fmtClock(r.begin)}</td>
               <td>${fmtClock(r.end)}</td>
@@ -3929,7 +3970,13 @@ class XmeyePanel extends HTMLElement {
                 EVENT_COLORS[r.event] || "var(--primary-color)"
               }"></i>${escapeHtml(t(EVENT_LABELS[r.event] || r.event))}</span></td>
               <td>${fmtBytes(r.size)}</td>
-              <td class="mono">${escapeHtml(r.name.split("/").pop())}</td>
+              <td class="dl-cell">
+                <button class="ghost icon dl" data-download="${index}"
+                        title="${t("Download")}"
+                        aria-label="${t("Download")} ${fmtClock(r.begin)}–${fmtClock(r.end)}">
+                  <ha-icon icon="mdi:download"></ha-icon>
+                </button>
+              </td>
             </tr>`
             )
             .join("")}
@@ -5519,6 +5566,12 @@ class XmeyePanel extends HTMLElement {
     const search = root.getElementById("search");
     if (search) search.addEventListener("click", () => this._loadRecordings());
 
+    root.querySelectorAll("[data-download]").forEach((button) =>
+      button.addEventListener("click", () =>
+        this._downloadRecording(Number(button.dataset.download), button)
+      )
+    );
+
     const stepDay = (days) => {
       const at = new Date(`${this._recordingsDay}T00:00:00`);
       at.setDate(at.getDate() + days);
@@ -6487,6 +6540,13 @@ const STYLES = `
     border-bottom:1px solid var(--divider-color); }
   table.data tr:last-child td { border-bottom:none; }
   tr.dim { opacity:.5; }
+  table.data .dl-cell { width:1%; padding:2px 8px; text-align:right; }
+  button.dl { display:grid; place-items:center; padding:6px; margin-left:auto; }
+  button.dl ha-icon { --mdc-icon-size:20px; }
+  button.dl.busy { pointer-events:none; opacity:.6; }
+  button.dl.busy ha-icon { animation: dl-pulse 1s ease-in-out infinite; }
+  @keyframes dl-pulse { 50% { transform: translateY(3px); } }
+  @media (prefers-reduced-motion: reduce) { button.dl.busy ha-icon { animation:none; } }
   .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size:12px; }
 
   .timeline { position:relative; }

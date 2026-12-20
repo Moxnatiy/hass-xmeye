@@ -164,7 +164,7 @@ A full-page panel in the sidebar, in the spirit of the Energy dashboard.
 |---|---|
 | **Overview** | The video wall. Layouts as a recorder offers them — 1, 2×2, 6 and 8 with a large tile, 3×3, 4×4 — a channel list beside it for choosing and ordering cameras, a per-camera stream, and fullscreen. All of it remembered. |
 | **Channels** | Every channel at a glance: state, resolution, bitrate, recording, motion. |
-| **Archive** | A day's recordings coloured by event, the player, and the list of files. |
+| **Archive** | A day's recordings coloured by event, the player, and the list of recordings, each downloadable as an MP4 named for the camera and the hours. |
 | **Configuration** | The recorder's entire configuration tree, section by section, for digging. |
 | **Settings** | The parts of that tree you actually change, as forms with typed fields. |
 | **Log** | The recorder's own system log. |

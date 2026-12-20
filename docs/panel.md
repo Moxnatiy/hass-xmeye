@@ -479,6 +479,30 @@ since `ByTime` ignores the channel. Played by name it is indistinguishable from
 stream was already thinned, which switched off the thinning that would have
 worked. See [the protocol notes](protocol.md).
 
+### Downloading a recording
+
+Every row of the list under the bar has a download button. The recording comes
+as an MP4 named for the camera and the hours — `Front gate 2026-12-20
+10.00-10.15.mp4` — rather than the recorder's `10.00.00-10.15.00[M][@1a3][0].h264`,
+which names neither the camera nor anything a player recognises.
+
+The server repackages the recorder's bare H.264 or H.265 into fragmented MP4 as
+it arrives, copying frames without decoding them, and sends each one on at once:
+nothing is kept on the server, the browser's own download bar shows progress,
+and cancelling the download stops the recorder. A fragmented file is what makes
+that possible, because an ordinary MP4 writes its index last and goes back to
+the start to point at it. H.265 is tagged `hvc1`, which Apple's players need.
+
+Two things the recorder does had to be undone on the way. It leaves NAL units
+with nothing in them between real ones; a bare stream shrugs those off, but MP4
+stores each unit behind its length, and one of length zero made every decoder
+drop the rest of the group of pictures. And its clock ticks only on keyframes,
+in whole seconds, so frame times are rebuilt the same way the player does it.
+
+The recorder reads a file out at roughly seven times real time, so an hour of
+4K takes about eight minutes. Packaging uses PyAV, which ships with Home
+Assistant; without it the download is the bare stream, named `.h264` or `.h265`.
+
 ## OSD and diagnostics
 
 The line under the picture shows the codec, resolution, frames per second,
@@ -499,6 +523,8 @@ keyframes only, and `noPaint` decodes without drawing.
 |---|---|
 | `xmeye/devices`, `xmeye/detail`, … (WebSocket) | Recorder state, channels, recordings, configuration, log |
 | `xmeye/ptz` (WebSocket) | Move, stop, and go to or save a preset; repeated while a key is held |
+| `xmeye/download_url` (WebSocket) | A signed address, good for two minutes, for one recording |
+| `/api/xmeye/download/<entry>/<channel>?name=…&start=…&end=…` | That recording as an MP4 download |
 | `/api/xmeye/native/<entry>/<channel>?stream=…` | The native frame stream: a JSON header, then `flags, length, timestamp, payload` per frame |
 | `/api/camera_proxy/…` | Snapshots and HLS, through Home Assistant's own camera plumbing |
 

@@ -36,12 +36,13 @@ import struct
 import time
 from datetime import datetime
 from http import HTTPStatus
+from urllib.parse import quote
 
 from aiohttp import WSCloseCode, WSMsgType, web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
-from . import debuglog
+from . import debuglog, mp4
 from .const import DOMAIN, STREAM_MAIN
 from .xmeyelib import (
     ArchiveStream,
@@ -695,11 +696,126 @@ def _parse_wanted(raw) -> dict[int, StreamType]:
     return wanted
 
 
+class XmeyeDownloadView(HomeAssistantView):
+    """One recording as a file, packaged as MP4 while the recorder reads it out.
+
+    Reached through a signed address (see ``xmeye/download_url``), because a
+    download started by the browser cannot carry an authorization header.
+    Nothing is kept on the server: each frame goes out as it arrives, so the
+    browser's own download bar shows the progress, and a cancelled download
+    stops the recorder too.
+    """
+
+    url = "/api/xmeye/download/{entry_id}/{channel}"
+    name = "api:xmeye:download"
+    requires_auth = True
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+
+    async def get(
+        self, request: web.Request, entry_id: str, channel: str
+    ) -> web.StreamResponse:
+        coordinator = self.hass.data.get(DOMAIN, {}).get(entry_id)
+        if coordinator is None:
+            return web.Response(status=HTTPStatus.NOT_FOUND, text="Recorder not found")
+
+        try:
+            channel_index = int(channel)
+            name = request.query["name"]
+            begin = datetime.fromisoformat(request.query["start"]).replace(tzinfo=None)
+            end = datetime.fromisoformat(request.query["end"]).replace(tzinfo=None)
+        except (ValueError, KeyError) as err:
+            return web.Response(status=HTTPStatus.BAD_REQUEST, text=f"Invalid request: {err}")
+
+        # The file is looked up again rather than taken on trust: it has to be
+        # one of this channel's, and the recorder wants its exact bounds.
+        try:
+            async with coordinator.lock:
+                records = await coordinator.client.search_files(
+                    begin, end, channel=channel_index
+                )
+        except XmeyeError as err:
+            return web.Response(status=HTTPStatus.BAD_GATEWAY, text=str(err))
+        record = next((r for r in records if r.name == name), None)
+        if record is None or record.begin is None or record.end is None:
+            return web.Response(status=HTTPStatus.NOT_FOUND, text="No such recording")
+
+        data = coordinator.data
+        camera = data.channel_name(channel_index) if data else f"Channel {channel_index + 1}"
+
+        entry = coordinator.config_entry
+        archive = ArchiveStream(
+            entry.data["host"],
+            username=entry.data["username"],
+            password=entry.data["password"],
+            port=entry.data["port"],
+            channel=channel_index,
+        )
+        archive.stream_index = record.stream
+        response: web.StreamResponse | None = None
+        writer: mp4.Mp4Writer | mp4.RawWriter | None = None
+        clock = MediaClock()
+        frames = 0
+        try:
+            await archive.start()
+            async for frame in archive.frames(record, timeout=25):
+                if not frame.is_video or not frame.has_valid_nal:
+                    continue
+                if writer is None:
+                    if not frame.keyframe:
+                        continue
+                    # The headers wait for the first keyframe, because only it
+                    # says which codec the file holds, and so what to call it.
+                    writer = mp4.writer_for(frame.codec)
+                    filename = mp4.download_name(camera, record.begin, record.end, writer.extension)
+                    response = web.StreamResponse(
+                        status=HTTPStatus.OK,
+                        headers={
+                            "Content-Type": writer.content_type,
+                            "Content-Disposition": "attachment; filename*=UTF-8''"
+                            + quote(filename),
+                            "Cache-Control": "no-store",
+                            "X-Accel-Buffering": "no",
+                        },
+                    )
+                    await response.prepare(request)
+                stamp = clock.stamp(frame, record.begin) * 1000
+                chunk = writer.add(frame.payload, frame.keyframe, stamp)
+                if chunk:
+                    await response.write(chunk)
+                frames += 1
+            if writer is not None and response is not None:
+                tail = writer.close()
+                writer = None
+                if tail:
+                    await response.write(tail)
+                await response.write_eof()
+        except (asyncio.CancelledError, ConnectionResetError):
+            _LOGGER.debug("Download of %s stopped by the client", name)
+        except XmeyeError as err:
+            _LOGGER.warning("Download of %s dropped: %s", name, err)
+            if response is None:
+                return web.Response(status=HTTPStatus.BAD_GATEWAY, text=str(err))
+        finally:
+            if writer is not None:
+                writer.close()
+            await archive.close()
+            _LOGGER.debug("Download of %s: %d frames", name, frames)
+
+        if response is None:
+            return web.Response(
+                status=HTTPStatus.BAD_GATEWAY, text="The recorder sent no video"
+            )
+        return response
+
+
 def async_register_http(hass: HomeAssistant) -> None:
     """Register the endpoints once for the whole domain."""
     if hass.data.get(f"{DOMAIN}_http_registered"):
         return
     hass.data[f"{DOMAIN}_http_registered"] = True
     hass.http.register_view(XmeyePlaybackView(hass))
+    hass.http.register_view(XmeyeDownloadView(hass))
     hass.http.register_view(XmeyeWallSocketView(hass))
     hass.http.register_view(XmeyeDebugLogView(hass))

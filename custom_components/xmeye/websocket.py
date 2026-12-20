@@ -6,6 +6,7 @@ import logging
 import platform
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
@@ -75,6 +76,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_log)
     websocket_api.async_register_command(hass, ws_report)
     websocket_api.async_register_command(hass, ws_stream_url)
+    websocket_api.async_register_command(hass, ws_download_url)
     websocket_api.async_register_command(hass, ws_ptz)
     websocket_api.async_register_command(hass, ws_reboot)
 
@@ -107,6 +109,40 @@ def ws_stream_url(
         )
         return
     path = async_sign_path(hass, f"/api/xmeye/ws/{msg['entry_id']}", STREAM_URL_LIFETIME)
+    connection.send_result(msg["id"], {"path": path})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/download_url",
+        vol.Required("entry_id"): str,
+        vol.Required("channel"): vol.All(int, vol.Range(min=0)),
+        vol.Required("name"): str,
+        vol.Required("start"): str,
+        vol.Required("end"): str,
+    }
+)
+@callback
+def ws_download_url(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A signed address for downloading one recording.
+
+    The browser fetches a download by itself, without the panel's token, so the
+    address carries the permission as the video socket's does. The signature
+    covers the query too: the address opens this recording and no other.
+    """
+    if msg["entry_id"] not in _coordinators(hass):
+        connection.send_error(
+            msg["id"], websocket_api.const.ERR_NOT_FOUND, "Recorder not found"
+        )
+        return
+    query = urlencode({"name": msg["name"], "start": msg["start"], "end": msg["end"]})
+    path = async_sign_path(
+        hass,
+        f"/api/xmeye/download/{msg['entry_id']}/{msg['channel']}?{query}",
+        STREAM_URL_LIFETIME,
+    )
     connection.send_result(msg["id"], {"path": path})
 
 
